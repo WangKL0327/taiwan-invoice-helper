@@ -12,10 +12,13 @@ st.set_page_config(page_title="企業發票 AI 報帳小幫手", layout="wide")
 st.title("🧾 企業發票 AI 報帳辨識小幫手")
 st.markdown("上傳發票照片（支援單張照片包含多張發票），系統將自動萃取報帳欄位並分類。")
 
-# 2. 側邊欄：API Key 設定（支援雲端 Secrets 自動讀取）
+# 初始化 Session State（用來在頁面重新整理時保留辨識結果）
+if "df_result" not in st.session_state:
+    st.session_state.df_result = None
+
+# 2. 側邊欄：API Key 設定
 with st.sidebar:
     st.header("⚙️ 系統設定")
-    # 優先從 Streamlit Cloud Secrets 或本機環境變數讀取
     secret_key = ""
     if "GEMINI_API_KEY" in st.secrets:
         secret_key = st.secrets["GEMINI_API_KEY"]
@@ -62,7 +65,7 @@ SYSTEM_PROMPT = """
 6. 無法辨識的欄位填 null，嚴禁猜測。
 """
 
-# 4. 主畫面：檔案上傳區（支援一次選取多張圖片）
+# 4. 主畫面：檔案上傳區
 uploaded_files = st.file_uploader(
     "請選擇發票圖片檔案（支援 JPG / PNG，可一次多選）", 
     type=["jpg", "jpeg", "png"], 
@@ -96,7 +99,6 @@ if uploaded_files:
                         ),
                     )
                     
-                    # 解析結果並附上來源檔名
                     parsed_list = json.loads(response.text)
                     for inv in parsed_list:
                         inv["source_file"] = uploaded_file.name
@@ -104,55 +106,63 @@ if uploaded_files:
                 
                 progress_bar.progress((idx + 1) / len(uploaded_files))
 
-            st.success(f"✅ 辨識完成！共從 {len(uploaded_files)} 張照片中萃取出 {len(all_invoices)} 張發票。")
+            if all_invoices:
+                df = pd.DataFrame(all_invoices)
+                df["items_summary"] = df["items"].apply(
+                    lambda x: " / ".join([f"{i['name']}x{i['quantity']} (${i['subtotal']})" for i in x]) if x else "無明細"
+                )
+                
+                display_cols = [
+                    "source_file", "invoice_number", "issue_date", "seller_name", 
+                    "seller_tax_id", "buyer_tax_id", "sales_amount", "tax_amount", 
+                    "total_amount", "expense_category", "accounting_alert", "items_summary"
+                ]
+                df_display = df[display_cols].rename(columns={
+                    "source_file": "來源圖片",
+                    "invoice_number": "發票號碼",
+                    "issue_date": "開立日期",
+                    "seller_name": "賣方名稱",
+                    "seller_tax_id": "賣方統編",
+                    "buyer_tax_id": "買方統編",
+                    "sales_amount": "未稅金額",
+                    "tax_amount": "稅額",
+                    "total_amount": "總計(含稅)",
+                    "expense_category": "會計科目",
+                    "accounting_alert": "異常提醒",
+                    "items_summary": "消費明細"
+                })
+                # 【關鍵修正】將整理好的表格存入 session_state 記憶起來
+                st.session_state.df_result = df_display
+            else:
+                st.session_state.df_result = pd.DataFrame()
+                st.warning("未在圖片中偵測到任何發票。")
 
-            # 5. 畫面呈現：左圖右表對照
-            st.divider()
-            col1, col2 = st.columns([1, 2])
+# 5. 畫面呈現：獨立於按鈕之外，只要 session_state 有資料就會持續顯示
+if st.session_state.df_result is not None and not st.session_state.df_result.empty and uploaded_files:
+    st.success(f"✅ 目前共有 {len(st.session_state.df_result)} 筆發票報帳資料（可直接雙擊表格修改內容）。")
+    st.divider()
+    col1, col2 = st.columns([1, 2])
 
-            with col1:
-                st.subheader("🖼️ 上傳圖片預覽")
-                for f in uploaded_files:
-                    st.image(Image.open(f), caption=f.name, use_container_width=True)
+    with col1:
+        st.subheader("🖼️ 上傳圖片預覽")
+        for f in uploaded_files:
+            st.image(Image.open(f), caption=f.name, use_container_width=True)
 
-            with col2:
-                st.subheader("📊 辨識結果明細（可直接點擊修改）")
-                if all_invoices:
-                    df = pd.DataFrame(all_invoices)
-                    # 將明細 list 轉為好閱讀的字串格式
-                    df["items_summary"] = df["items"].apply(
-                        lambda x: " / ".join([f"{i['name']}x{i['quantity']} (${i['subtotal']})" for i in x]) if x else "無明細"
-                    )
-                    
-                    # 調整顯示欄位順序與中文標題
-                    display_cols = [
-                        "source_file", "invoice_number", "issue_date", "seller_name", 
-                        "seller_tax_id", "buyer_tax_id", "sales_amount", "tax_amount", 
-                        "total_amount", "expense_category", "accounting_alert", "items_summary"
-                    ]
-                    df_display = df[display_cols].rename(columns={
-                        "source_file": "來源圖片",
-                        "invoice_number": "發票號碼",
-                        "issue_date": "開立日期",
-                        "seller_name": "賣方名稱",
-                        "seller_tax_id": "賣方統編",
-                        "buyer_tax_id": "買方統編",
-                        "sales_amount": "未稅金額",
-                        "tax_amount": "稅額",
-                        "total_amount": "總計(含稅)",
-                        "expense_category": "會計科目",
-                        "accounting_alert": "異常提醒",
-                        "items_summary": "消費明細"
-                    })
+    with col2:
+        st.subheader("📊 辨識結果明細（可直接點擊修改）")
+        # 編輯後的最新表格會存進 edited_df，且畫面不會再重置
+        edited_df = st.data_editor(
+            st.session_state.df_result, 
+            num_rows="dynamic", 
+            use_container_width=True,
+            key="invoice_editor"
+        )
 
-                    # 提供可互動編輯的表格，方便人工微調錯誤
-                    edited_df = st.data_editor(df_display, num_rows="dynamic", use_container_width=True)
-
-                    # 6. 提供 CSV 下載（使用 utf-8-sig 確保 Excel 開啟中文不亂碼）
-                    csv_data = edited_df.to_csv(index=False).encode("utf-8-sig")
-                    st.download_button(
-                        label="📥 匯出報帳明細 (CSV / Excel 可開)",
-                        data=csv_data,
-                        file_name="企業發票報帳明細.csv",
-                        mime="text/csv"
-                    )
+        # 6. 提供 CSV 下載（直接匯出使用者修改後的 edited_df）
+        csv_data = edited_df.to_csv(index=False).encode("utf-8-sig")
+        st.download_button(
+            label="📥 匯出報帳明細 (CSV / Excel 可開)",
+            data=csv_data,
+            file_name="企業發票報帳明細.csv",
+            mime="text/csv"
+        )
